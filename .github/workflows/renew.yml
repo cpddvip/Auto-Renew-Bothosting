@@ -32,102 +32,54 @@ jobs:
         env:
           SUB_URL: ${{ secrets.SUB_URL }}
         run: |
-          set -e
-          if [ -z "$SUB_URL" ]; then echo "⚠️ SUB_URL Secret 为空，跳过代理（直连）"; exit 0; fi
-          # 下载 mihomo（MetaCubeX 官方，取最新 release；失败则用固定版本兜底）
-          TAG=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | jq -r .tag_name 2>/dev/null || true)
-          [ -z "$TAG" -o "$TAG" = "null" ] && TAG=v1.19.35
-          echo "mihomo 版本: $TAG"
-          curl -fsSL -o mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/$TAG/mihomo-linux-amd64-$TAG.gz"
+          pip install pyyaml -q
+          URL=$(echo "$SUB_URL" | sed -E 's/target=[^&]*/target=vg/')
+          curl -fsSL -A "clash-verge/1.0" "$URL" -o sub.yaml
+          python3 - <<'PY'
+          import yaml
+          d = yaml.safe_load(open('sub.yaml'))
+          proxies = {p['name']: p for p in d.get('proxies', [])}
+          home = [p for p in d.get('proxies', []) if '家宽' in p.get('name','')]
+          order = {'US':0,'JP':1,'KR':2}
+          home.sort(key=lambda p: order.get(p['name'].split('-')[0].strip('🏠 '), 9))
+          home = home[:12]
+          cf_names = []
+          for g in d.get('proxy-groups', []):
+              if g.get('name') == '⚡ CF前置':
+                  cf_names = g.get('proxies', [])
+          cf = [proxies[n] for n in cf_names if n in proxies][:200]
+          print('家宽节点:', [p['name'] for p in home])
+          print('CF前置节点数:', len(cf))
+          out = {'mixed-port':1080,'allow-lan':False,'mode':'global','log-level':'warning',
+                 'external-controller':'127.0.0.1:9090','proxies':cf+home,
+                 'proxy-groups':[
+                   {'name':'⚡ CF前置','type':'url-test','url':'https://www.gstatic.com/generate_204','interval':300,'proxies':[p['name'] for p in cf]},
+                   {'name':'GLOBAL','type':'select','proxies':[p['name'] for p in home]}]}
+          yaml.safe_dump(out, open('mihomo.yaml','w'), allow_unicode=True, sort_keys=False)
+          open('home-names.txt','w').write('\n'.join(p['name'] for p in home))
+          PY
+          rm -f sub.yaml
+          TAG=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | jq -r .tag_name)
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then TAG=v1.19.35; fi
+          echo "mihomo $TAG"
+          curl -fsSL -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/$TAG/mihomo-linux-amd64-$TAG.gz
           gunzip -f mihomo.gz && chmod +x mihomo
-          # 拉订阅（clash/mihomo 格式 YAML；UA 用 clash.meta 让机场下发 clash 配置）
-          curl -fsSL -A "clash.meta" -o sub.yaml "$SUB_URL"
-          head -c 200 sub.yaml; echo
-          # 用 python 解析订阅，筛出名字含「家宽」的节点（兼容 urlencode 链接和 clash YAML 两种订阅）
-          python3 - <<'PYEOF'
-          import urllib.parse, re, sys
-          raw = open('sub.yaml','rb').read().decode('utf-8','ignore').strip()
-          # 情况1：订阅是 urlencode 的节点链接列表（vless:// vmess:// trojan:// ss:// hysteria2:// 等）
-          dec = urllib.parse.unquote(raw)
-          if '://' in dec and 'proxies:' not in raw:
-              names = []
-              for line in dec.splitlines():
-                  line=line.strip()
-                  if '://' in line and '#' in line:
-                      names.append(urllib.parse.unquote(line.split('#',1)[1]))
-              print('链接订阅节点数:', len(names))
-              for n in names: print(' -', n)
-              home=[n for n in names if '家宽' in n]
-              open('home-names.txt','w').write('\n'.join(home))
-              # 把解码后的链接订阅交给 mihomo 的 proxy-provider（mihomo 支持 vless 等链接订阅转换）
-              open('sub-decoded.txt','w').write(dec)
-              print('家宽节点数:', len(home))
-              sys.exit(0)
-          # 情况2：clash YAML
-          try:
-              import yaml
-          except ImportError:
-              import subprocess; subprocess.check_call([sys.executable,'-m','pip','install','-q','pyyaml']); import yaml
-          d = yaml.safe_load(raw) or {}
-          proxies = d.get('proxies') or []
-          print('YAML节点数:', len(proxies))
-          names=[str(p.get('name','')) for p in proxies if isinstance(p,dict)]
-          for n in names: print(' -', n)
-          home=[n for n in names if '家宽' in n]
-          open('home-names.txt','w').write('\n'.join(home))
-          print('家宽节点数:', len(home))
-          PYEOF
-          if [ ! -s home-names.txt ]; then echo "❌ 订阅里没找到含「家宽」的节点，退出代理设置（直连）"; exit 0; fi
-          echo "家宽节点:"; cat home-names.txt; echo
-          # 生成 mihomo 配置：proxy-provider 引用订阅文件 + select 组只含家宽节点（filter 家宽），mixed-port 7890
-          if [ -f sub-decoded.txt ]; then SUBFILE=sub-decoded.txt; else SUBFILE=sub.yaml; fi
-          cat > mihomo.yaml <<EOF
-          mixed-port: 7890
-          allow-lan: false
-          mode: rule
-          log-level: info
-          ipv6: false
-          proxy-providers:
-            sub:
-              type: file
-              path: ./$SUBFILE
-              health-check:
-                enable: true
-                url: https://www.gstatic.com/generate_204
-                interval: 300
-          proxy-groups:
-            - name: HOME
-              type: select
-              use:
-                - sub
-              filter: "家宽"
-          rules:
-            - MATCH,HOME
-          EOF
-          ./mihomo -t -d . -f mihomo.yaml || { echo "❌ mihomo 配置校验失败"; ./mihomo -d . -f mihomo.yaml 2>&1 | head -50; exit 0; }
-          nohup ./mihomo -d . -f mihomo.yaml > mihomo.log 2>&1 &
+          ./mihomo -f mihomo.yaml > mihomo.log 2>&1 &
           sleep 5
-          # 依次尝试每个家宽节点，选第一个能通外网的
-          OK=""
           while IFS= read -r NODE; do
-            [ -z "$NODE" ] && continue
-            ENC=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$NODE")
-            curl -fsS -X PUT "http://127.0.0.1:9090/proxies/HOME" -H 'Content-Type: application/json' -d "{\"name\":\"$NODE\"}" >/dev/null 2>&1 || true
-            sleep 2
-            IP=$(curl -fsS --max-time 15 -x http://127.0.0.1:7890 https://api.ipify.org 2>/dev/null || true)
-            echo "节点 [$NODE] 出口IP: ${IP:-失败}"
-            if [ -n "$IP" ]; then OK="$NODE"; break; fi
+            curl -s -X PUT http://127.0.0.1:9090/proxies/GLOBAL -H 'Content-Type: application/json' -d "{\"name\":\"$NODE\"}" > /dev/null
+            sleep 3
+            IP=$(curl -x socks5h://127.0.0.1:1080 -s --max-time 20 https://api.ipify.org || true)
+            echo "节点 $NODE 出口: ${IP:-失败}"
+            if [ -n "$IP" ]; then
+              echo "✅ 家宽代理连接成功: $NODE $IP"
+              echo "IS_PROXY=true" >> $GITHUB_ENV
+              echo "PROXY_SERVER=socks5://127.0.0.1:1080" >> $GITHUB_ENV
+              exit 0
+            fi
           done < home-names.txt
-          if [ -n "$OK" ]; then
-            echo "✅ 家宽代理已启用，节点: $OK"
-            echo "ALL_PROXY=http://127.0.0.1:7890" >> $GITHUB_ENV
-            echo "HTTP_PROXY=http://127.0.0.1:7890" >> $GITHUB_ENV
-            echo "HTTPS_PROXY=http://127.0.0.1:7890" >> $GITHUB_ENV
-            echo "http_proxy=http://127.0.0.1:7890" >> $GITHUB_ENV
-            echo "https_proxy=http://127.0.0.1:7890" >> $GITHUB_ENV
-          else
-            echo "❌ 所有家宽节点都不通，查看 mihomo.log 末尾:"; tail -50 mihomo.log || true
-          fi
+          echo "❌ 家宽代理全部失败，日志尾部:"
+          tail -20 mihomo.log || true
 
       - name: 🚀 运行续期脚本
         env:
