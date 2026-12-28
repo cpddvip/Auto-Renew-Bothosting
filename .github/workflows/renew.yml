@@ -157,6 +157,8 @@ jobs:
           echo
           echo "✅ sing-box 兜底代理已启动 (socks5://127.0.0.1:1080), 出口 IP 如上"
           tail -n 20 sing-box.log
+          echo "IS_PROXY=true" >> $GITHUB_ENV
+          echo "PROXY_SERVER=socks5://127.0.0.1:1080" >> $GITHUB_ENV
 
       - name: 🚀 运行续期脚本
         env:
