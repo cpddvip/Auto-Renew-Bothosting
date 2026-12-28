@@ -88,6 +88,7 @@ jobs:
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
+          pkill -f mihomo || true
           if [ -z "$NODE_LINK" ]; then
             echo "❌ mihomo 失败且未配置 NODE_LINK secret, 无代理可用"
             exit 1
