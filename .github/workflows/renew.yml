@@ -99,11 +99,12 @@ jobs:
           exit 1
 
       - name: 🛟 设置 sing-box 兜底代理 (NODE_LINK)
-        if: steps.mihomo.outcome == 'failure'
+        if: ${{ !cancelled() }}
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
-          pkill -f mihomo || true
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then pkill -f mihomo || true; fi
+          if [ -z "$NODE_LINK" ] && [ "${{ steps.mihomo.outcome }}" != "failure" ]; then echo "ℹ️ 未配置 NODE_LINK,跳过 sing-box 兜底准备"; exit 0; fi
           if [ -z "$NODE_LINK" ]; then
             echo "❌ mihomo 失败且未配置 NODE_LINK secret, 无代理可用"
             exit 1
@@ -165,7 +166,7 @@ jobs:
           mv sing-box-*/sing-box ./sing-box
           chmod +x sing-box
           ./sing-box check -c sing-box.json
-          nohup ./sing-box run -c sing-box.json > sing-box.log 2>&1 &
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then ./sing-box run -c sing-box.json > sing-box.log 2>&1 & fi
           echo $! > sing-box.pid
           for i in $(seq 1 15); do
             curl -s -x socks5://127.0.0.1:1080 https://api.ipify.org && break || sleep 2
@@ -183,7 +184,10 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          xvfb-run --auto-servernum python3 app.py
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then echo "🛟 mihomo失败,直接用sing-box NODE_LINK兜底跑"; xvfb-run --auto-servernum python3 app.py; exit $?; fi
+          echo "▶️ 第1次尝试(家宽/住宅)"; DEFER_TG_FAILURE=1 xvfb-run --auto-servernum python3 app.py; rc=$?; if [ $rc -ne 2 ]; then exit $rc; fi
+          echo "🔁 第1次Turnstile未通过,跑第2次"; DEFER_TG_FAILURE=1 xvfb-run --auto-servernum python3 app.py; rc=$?; if [ $rc -ne 2 ]; then exit $rc; fi
+          echo "🛟 第2次Turnstile未通过,切换sing-box NODE_LINK兜底"; pkill -f mihomo || true; sleep 2; nohup ./sing-box run -c sing-box.json > sing-box.log 2>&1 & sleep 5; curl -s --max-time 15 -x socks5h://127.0.0.1:1080 https://api.ipify.org; echo; xvfb-run --auto-servernum python3 app.py
 
       - name: 🧽 清理进程和临时文件
         if: always()
