@@ -760,7 +760,7 @@ def main():
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
 
         if not login_ok:
-            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败")); print("TURNSTILE_FAILED")
+            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败")); print("TURNSTILE_FAILED"); sys.exit(2) if turnstile_failed else None
             return
 
         # 提取当前到期日期
@@ -890,7 +890,7 @@ def main():
                 except Exception:
                     pass
                 print("❌ Turnstile 验证最终未通过，脚本退出")
-                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过")); print("TURNSTILE_FAILED")
+                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过")); print("TURNSTILE_FAILED"); sys.exit(2)
                 return
 
             # 点击续期按钮
